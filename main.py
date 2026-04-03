@@ -59,6 +59,7 @@ class AnalyzeInput(BaseModel):
 
 class AnalyzeRequest(BaseModel):
     input: AnalyzeInput
+    mode: Optional[str] = "lenient"
 
 
 # ---------------------------------------------------------------------------
@@ -366,7 +367,8 @@ async def analyze(body: AnalyzeRequest, x_api_key: str = Header(...)):
 
     risk_score = compute_risk_score(flags)
     confidence = compute_confidence(flags, fields_checked)
-    valid = risk_score < 30
+    mode = body.mode if body.mode in ("strict", "lenient") else "lenient"
+    valid = (risk_score == 0) if mode == "strict" else (risk_score < 30)
     reason = build_reason(flags, signals)
     elapsed = (time.perf_counter() - start) * 1000
 
@@ -375,6 +377,7 @@ async def analyze(body: AnalyzeRequest, x_api_key: str = Header(...)):
             "valid": valid,
             "risk_score": risk_score,
             "reason": reason,
+            "mode": mode,
             "signals": signals,
             "sanitized": sanitized,
             "flags": flags,
