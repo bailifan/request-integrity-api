@@ -9,7 +9,7 @@ import unicodedata
 from typing import Optional
 from collections import defaultdict
 
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -18,12 +18,8 @@ from pydantic import BaseModel
 # ---------------------------------------------------------------------------
 app = FastAPI(title="Request Integrity API", version="2.0.0")
 
-VALID_API_KEYS = {
-    "ri_live_abc123def456",  # demo key
-}
-
 # ---------------------------------------------------------------------------
-# Rate Limiter — in-memory, per API key, 100 req/min
+# Rate Limiter — in-memory, per client IP, 100 req/min
 # ---------------------------------------------------------------------------
 RATE_LIMIT = 100
 RATE_WINDOW = 60  # seconds
@@ -31,18 +27,18 @@ RATE_WINDOW = 60  # seconds
 _rate_store: dict[str, list[float]] = defaultdict(list)
 
 
-def check_rate_limit(api_key: str) -> tuple[bool, int, int]:
+def check_rate_limit(client_id: str) -> tuple[bool, int, int]:
     """Returns (allowed, remaining, seconds_until_reset)."""
     now = time.time()
     window_start = now - RATE_WINDOW
     # Prune old timestamps
-    _rate_store[api_key] = [t for t in _rate_store[api_key] if t > window_start]
-    count = len(_rate_store[api_key])
+    _rate_store[client_id] = [t for t in _rate_store[client_id] if t > window_start]
+    count = len(_rate_store[client_id])
     # Seconds until the oldest request in the window expires
-    reset = int(RATE_WINDOW - (now - _rate_store[api_key][0])) if count > 0 else RATE_WINDOW
+    reset = int(RATE_WINDOW - (now - _rate_store[client_id][0])) if count > 0 else RATE_WINDOW
     if count >= RATE_LIMIT:
         return False, 0, reset
-    _rate_store[api_key].append(now)
+    _rate_store[client_id].append(now)
     return True, RATE_LIMIT - count - 1, reset
 
 
@@ -265,13 +261,10 @@ def build_reason(flags: list[str], signals: dict) -> str:
 # ---------------------------------------------------------------------------
 
 @app.post("/v1/analyze")
-async def analyze(body: AnalyzeRequest, x_api_key: str = Header(...)):
-    # Auth
-    if x_api_key not in VALID_API_KEYS:
-        raise HTTPException(status_code=401, detail="Invalid or missing API key")
-
-    # Rate limit
-    allowed, remaining, reset = check_rate_limit(x_api_key)
+async def analyze(body: AnalyzeRequest, request: Request):
+    # Rate limit (by client IP)
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, remaining, reset = check_rate_limit(client_ip)
     rate_headers = {
         "X-RateLimit-Limit": str(RATE_LIMIT),
         "X-RateLimit-Remaining": str(remaining),
